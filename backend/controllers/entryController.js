@@ -211,12 +211,10 @@ exports.getEntries = async (req, res) => {
     // ========== BUILD FILTER ==========
     const filter = { user: req.user._id };
 
-    // NEW: Text search in title and notes
-    if (query) {
-      filter.$or = [
-        { title: { $regex: query, $options: 'i' } },
-        { notes: { $regex: query, $options: 'i' } }
-      ];
+    // Indexed word search across title and notes.
+    const searchQuery = typeof query === 'string' ? query.trim() : '';
+    if (searchQuery) {
+      filter.$text = { $search: searchQuery };
     }
 
     if (mood) {
@@ -274,7 +272,7 @@ exports.getEntries = async (req, res) => {
         },
         // NEW: Return applied filters for UI
         appliedFilters: {
-          query: query || null,
+          query: searchQuery || null,
           mood: mood || null,
           category: category || null,
           tags: tags ? tags.split(',') : null,

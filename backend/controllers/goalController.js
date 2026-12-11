@@ -146,15 +146,31 @@ exports.getGoals = async (req, res) => {
     const total = await Goal.countDocuments(filter);
 
     // ========== STATISTICS (from all goals, not just paginated) ==========
-    const allGoals = await Goal.find({ user: req.user._id }).lean();
+    const [goalStats] = await Goal.aggregate([
+      { $match: { user: req.user._id } },
+      {
+        $group: {
+          _id: null,
+          total: { $sum: 1 },
+          active: { $sum: { $cond: [{ $eq: ['$status', 'active'] }, 1, 0] } },
+          completed: { $sum: { $cond: [{ $eq: ['$status', 'completed'] }, 1, 0] } },
+          overdue: {
+            $sum: {
+              $cond: [
+                { $and: [{ $ne: ['$status', 'completed'] }, { $lt: ['$targetDate', new Date()] }] },
+                1,
+                0
+              ]
+            }
+          }
+        }
+      }
+    ]);
     const stats = {
-      total: allGoals.length,
-      active: allGoals.filter(g => g.status === 'active').length,
-      completed: allGoals.filter(g => g.status === 'completed').length,
-      overdue: allGoals.filter(g => {
-        if (g.status === 'completed') return false;
-        return new Date() > new Date(g.targetDate);
-      }).length
+      total: goalStats?.total || 0,
+      active: goalStats?.active || 0,
+      completed: goalStats?.completed || 0,
+      overdue: goalStats?.overdue || 0
     };
 
     // ========== RESPONSE ==========

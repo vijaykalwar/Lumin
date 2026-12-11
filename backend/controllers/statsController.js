@@ -15,7 +15,7 @@ exports.getDashboardStats = async (req, res) => {
     weekStart.setDate(weekStart.getDate() - 7);
 
     // ✅ OPTIMIZED: All queries run in PARALLEL using Promise.all
-    const [user, totalEntries, recentEntries, weekEntries, moodDistribution, activeGoals] = await Promise.all([
+    const [user, totalEntries, recentEntries, weekEntries, activeGoals] = await Promise.all([
       User.findById(userId).select('-password').lean(), // .lean() for 40% faster query
       Entry.countDocuments({ user: userId }),
       Entry.find({ user: userId })
@@ -27,11 +27,6 @@ exports.getDashboardStats = async (req, res) => {
         user: userId,
         createdAt: { $gte: weekStart }
       }),
-      Entry.aggregate([
-        { $match: { user: userId } },
-        { $group: { _id: '$mood', count: { $sum: 1 } } },
-        { $sort: { count: -1 } }
-      ]),
       Goal.countDocuments({ user: userId, status: 'active' }) // ✅ Fixed: Now actually fetching
     ]);
 
@@ -71,11 +66,7 @@ exports.getDashboardStats = async (req, res) => {
           currentLevelXP: currentXP - xpForCurrentLevel,
           nextLevelXP: xpForNextLevel - xpForCurrentLevel
         },
-        recentEntries,
-        moodDistribution: moodDistribution.map(m => ({
-          mood: m._id,
-          count: m.count
-        }))
+        recentEntries
       }
     });
 
