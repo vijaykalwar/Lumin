@@ -21,32 +21,28 @@ import FloatingActionButton from '../components/FloatingActionButton';
 import { celebrate } from '../utils/celebrations';
 
 function Dashboard() {
-  const [dashboardData, setDashboardData] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [initialDashboardData] = useState(() => {
+    const cached = localStorage.getItem('dashboardCache');
+    if (!cached) return null;
+    try {
+      const { data, timestamp } = JSON.parse(cached);
+      if (Date.now() - timestamp < 300000) return data;
+    } catch {
+      localStorage.removeItem('dashboardCache');
+      return null;
+    }
+    localStorage.removeItem('dashboardCache');
+    return null;
+  });
+  const [dashboardData, setDashboardData] = useState(initialDashboardData);
+  const [loading, setLoading] = useState(!initialDashboardData);
   const [weeklyActivity, setWeeklyActivity] = useState([]);
   const [activeGoals, setActiveGoals] = useState([]);
   const [updatingGoalId, setUpdatingGoalId] = useState(null);
   const { user } = useAuth();
   const navigate = useNavigate();
 
-  useEffect(() => {
-    const cached = localStorage.getItem('dashboardCache');
-    if (cached) {
-      try {
-        const { data, timestamp } = JSON.parse(cached);
-        if (Date.now() - timestamp < 300000) {
-          setDashboardData(data);
-          setLoading(false);
-          fetchGoalsOnly();
-          fetchDashboardDataInBackground();
-          return;
-        }
-      } catch (_) {}
-    }
-    fetchDashboardData();
-  }, []);
-
-  const fetchDashboardDataInBackground = async () => {
+  async function fetchDashboardDataInBackground() {
     const [dashResult, weeklyResult, goalsRes] = await Promise.all([
       statsAPI.getDashboard(),
       statsAPI.getWeeklyActivity(),
@@ -66,20 +62,7 @@ function Dashboard() {
     }
     if (goalsRes.success && goalsRes.data?.goals) setActiveGoals(goalsRes.data.goals);
     else if (goalsRes.success && Array.isArray(goalsRes.data)) setActiveGoals(goalsRes.data);
-  };
-
-  // Refresh every 60s when tab visible (saves requests when tab in background)
-  useEffect(() => {
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') fetchGoalsOnly();
-    };
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    const interval = setInterval(fetchDashboardDataInBackground, 60000);
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      clearInterval(interval);
-    };
-  }, []);
+  }
 
   const fetchGoalsOnly = async () => {
     const res = await goalsAPI.getAll({ status: 'active', limit: 10 });
@@ -87,8 +70,22 @@ function Dashboard() {
     else if (res.success && Array.isArray(res.data)) setActiveGoals(res.data);
   };
 
-  const fetchDashboardData = async () => {
-    setLoading(true);
+  // Refresh every 60s while visible to avoid background network requests.
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') fetchGoalsOnly();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') fetchDashboardDataInBackground();
+    }, 60000);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      clearInterval(interval);
+    };
+  }, []);
+
+  async function fetchDashboardData() {
     const [dashResult, weeklyResult, goalsRes] = await Promise.all([
       statsAPI.getDashboard(),
       statsAPI.getWeeklyActivity(),
@@ -115,7 +112,15 @@ function Dashboard() {
     else if (goalsRes.success && Array.isArray(goalsRes.data)) setActiveGoals(goalsRes.data);
 
     setLoading(false);
-  };
+  }
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (initialDashboardData) fetchDashboardDataInBackground();
+      else fetchDashboardData();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [initialDashboardData]);
 
   const handleUpdateProgress = async (goalId, currentValue, addAmount) => {
     if (!goalId || addAmount <= 0) return;

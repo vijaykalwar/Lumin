@@ -120,6 +120,11 @@ entrySchema.index({ user: 1, entryDate: -1 });
 entrySchema.index({ user: 1, mood: 1 });
 entrySchema.index({ user: 1, category: 1 });
 entrySchema.index({ tags: 1 });
+entrySchema.index({ createdAt: 1 });
+entrySchema.index(
+  { title: 'text', notes: 'text' },
+  { weights: { title: 10, notes: 1 }, name: 'entry_text_search' }
+);
 
 // ════════════════════════════════════════════════════════════
 // PRE-SAVE MIDDLEWARE - Calculate word count

@@ -69,78 +69,109 @@ const setupWeeklySummary = () => {
       const Goal = require('../models/Goal');
       const PomodoroSession = require('../models/PomodoroSession');
 
-      const users = await User.find({
-        'settings.emailNotifications': true
-      });
-
       const weekAgo = new Date();
       weekAgo.setDate(weekAgo.getDate() - 7);
 
-      for (const user of users) {
-        try {
-          // Calculate weekly stats
-          const [entries, pomodoros, goals] = await Promise.all([
-            Entry.find({
-              user: user._id,
-              createdAt: { $gte: weekAgo }
-            }),
-            PomodoroSession.countDocuments({
-              user: user._id,
-              completed: true,
-              createdAt: { $gte: weekAgo }
-            }),
-            Goal.find({
-              user: user._id,
-              updatedAt: { $gte: weekAgo }
-            })
-          ]);
+      const [entryStats, pomodoroStats, goalStats] = await Promise.all([
+        Entry.aggregate([
+          { $match: { createdAt: { $gte: weekAgo } } },
+          {
+            $group: {
+              _id: { user: '$user', mood: '$mood' },
+              count: { $sum: 1 },
+              xpEarned: { $sum: '$xpAwarded' }
+            }
+          },
+          {
+            $group: {
+              _id: '$_id.user',
+              entriesCount: { $sum: '$count' },
+              xpEarned: { $sum: '$xpEarned' },
+              moodCounts: { $push: { mood: '$_id.mood', count: '$count' } }
+            }
+          }
+        ]),
+        PomodoroSession.aggregate([
+          { $match: { completed: true, createdAt: { $gte: weekAgo } } },
+          { $group: { _id: '$user', count: { $sum: 1 } } }
+        ]),
+        Goal.aggregate([
+          { $match: { updatedAt: { $gte: weekAgo } } },
+          {
+            $group: {
+              _id: '$user',
+              total: { $sum: 1 },
+              completed: { $sum: { $cond: [{ $eq: ['$status', 'completed'] }, 1, 0] } }
+            }
+          }
+        ])
+      ]);
 
-          // Calculate mood distribution
-          const moodCounts = {};
-          entries.forEach(entry => {
-            moodCounts[entry.mood] = (moodCounts[entry.mood] || 0) + 1;
-          });
+      const entriesByUser = new Map(entryStats.map(stat => [stat._id.toString(), stat]));
+      const pomodorosByUser = new Map(pomodoroStats.map(stat => [stat._id.toString(), stat.count]));
+      const goalsByUser = new Map(goalStats.map(stat => [stat._id.toString(), stat]));
+      const moodEmojis = {
+        amazing: '🤩', happy: '😊', neutral: '😐', sad: '😢',
+        angry: '😠', anxious: '😰', stressed: '😓', excited: '🤗'
+      };
+      const weekEnd = new Date();
+      const batchSize = 10;
+      let batch = [];
 
-          const topMoodKey = Object.keys(moodCounts).sort((a, b) => moodCounts[b] - moodCounts[a])[0];
-          const moodEmojis = {
-            amazing: '🤩', happy: '😊', neutral: '😐', sad: '😢',
-            angry: '😠', anxious: '😰', stressed: '😓', excited: '🤗'
-          };
+      const sendSummary = async (user) => {
+        const userId = user._id.toString();
+        const entries = entriesByUser.get(userId);
+        const moods = entries?.moodCounts || [];
+        const topMood = moods.reduce(
+          (top, mood) => mood.count > top.count ? mood : top,
+          { mood: 'happy', count: 0 }
+        );
+        const goals = goalsByUser.get(userId) || { total: 0, completed: 0 };
+        const pomodoros = pomodorosByUser.get(userId) || 0;
+        const entriesCount = entries?.entriesCount || 0;
+        const achievements = [];
 
-          // Calculate XP earned
-          const xpEarned = entries.reduce((sum, e) => sum + (e.xpAwarded || 0), 0);
+        if (user.streak >= 7) achievements.push(`Maintained ${user.streak}-day streak!`);
+        if (entriesCount >= 5) achievements.push('Created 5+ journal entries');
+        if (pomodoros >= 10) achievements.push('Completed 10+ pomodoro sessions');
 
-          // Goals progress
-          const goalsProgress = `${goals.filter(g => g.status === 'completed').length}/${goals.length}`;
+        await emailService.sendWeeklySummaryEmail(user, {
+          weekStart: weekAgo.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+          weekEnd: weekEnd.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+          entriesCount,
+          pomodoroCount: pomodoros,
+          goalsProgress: `${goals.completed}/${goals.total}`,
+          xpEarned: entries?.xpEarned || 0,
+          topMood: {
+            emoji: moodEmojis[topMood.mood] || '😊',
+            label: topMood.mood,
+            count: topMood.count
+          },
+          achievements
+        });
+      };
 
-          // Achievements
-          const achievements = [];
-          if (user.streak >= 7) achievements.push(`Maintained ${user.streak}-day streak!`);
-          if (entries.length >= 5) achievements.push('Created 5+ journal entries');
-          if (pomodoros >= 10) achievements.push('Completed 10+ pomodoro sessions');
+      const sendBatch = async () => {
+        await Promise.all(batch.map(async (user) => {
+          try {
+            await sendSummary(user);
+          } catch (err) {
+            console.error(`Failed to send weekly summary to ${user.email}:`, err);
+          }
+        }));
+        batch = [];
+      };
 
-          const weeklyData = {
-            weekStart: weekAgo.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-            weekEnd: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-            entriesCount: entries.length,
-            pomodoroCount: pomodoros,
-            goalsProgress,
-            xpEarned,
-            topMood: {
-              emoji: moodEmojis[topMoodKey] || '😊',
-              label: topMoodKey || 'happy',
-              count: moodCounts[topMoodKey] || 0
-            },
-            achievements
-          };
+      const users = User.find({ 'settings.emailNotifications': true })
+        .select('name email streak')
+        .lean()
+        .cursor();
 
-          // Send email
-          await emailService.sendWeeklySummaryEmail(user, weeklyData);
-
-        } catch (err) {
-          console.error(`Failed to send weekly summary to ${user.email}:`, err);
-        }
+      for await (const user of users) {
+        batch.push(user);
+        if (batch.length >= batchSize) await sendBatch();
       }
+      if (batch.length) await sendBatch();
 
       console.log('✅ Weekly summaries sent');
 

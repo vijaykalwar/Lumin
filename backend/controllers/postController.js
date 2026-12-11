@@ -1,5 +1,41 @@
 const Post = require('../models/Post');
-const User = require('../models/User');
+
+const recentPostComments = 20;
+const recentPostReactions = 100;
+const postPopulation = [
+  { path: 'user', select: 'name xp level streak badges' },
+  { path: 'comments.user', select: 'name' },
+  { path: 'reactions.user', select: 'name' }
+];
+const embeddedPostPopulation = postPopulation.slice(1);
+
+const getPostPagePipeline = (filter, skip, limit) => [
+  { $match: filter },
+  { $sort: { createdAt: -1 } },
+  { $skip: skip },
+  { $limit: limit },
+  {
+    $addFields: {
+      commentCount: { $size: { $ifNull: ['$comments', []] } },
+      reactionCounts: {
+        $reduce: {
+          input: { $ifNull: ['$reactions', []] },
+          initialValue: { heart: 0, fire: 0, clap: 0, muscle: 0, star: 0, total: 0 },
+          in: {
+            heart: { $add: ['$$value.heart', { $cond: [{ $eq: ['$$this.type', 'heart'] }, 1, 0] }] },
+            fire: { $add: ['$$value.fire', { $cond: [{ $eq: ['$$this.type', 'fire'] }, 1, 0] }] },
+            clap: { $add: ['$$value.clap', { $cond: [{ $eq: ['$$this.type', 'clap'] }, 1, 0] }] },
+            muscle: { $add: ['$$value.muscle', { $cond: [{ $eq: ['$$this.type', 'muscle'] }, 1, 0] }] },
+            star: { $add: ['$$value.star', { $cond: [{ $eq: ['$$this.type', 'star'] }, 1, 0] }] },
+            total: { $add: ['$$value.total', 1] }
+          }
+        }
+      },
+      comments: { $slice: [{ $ifNull: ['$comments', []] }, -recentPostComments] },
+      reactions: { $slice: [{ $ifNull: ['$reactions', []] }, -recentPostReactions] }
+    }
+  }
+];
 
 // ════════════════════════════════════════════════════════════
 // @desc    Create new post
@@ -54,6 +90,8 @@ exports.createPost = async (req, res) => {
 exports.getFeed = async (req, res) => {
   try {
     const { type, limit = 20, page = 1 } = req.query;
+    const pageNumber = Math.max(1, parseInt(page, 10) || 1);
+    const pageSize = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
 
     const filter = { isPublic: true, team: null };
     
@@ -63,24 +101,18 @@ exports.getFeed = async (req, res) => {
 
     // ✅ OPTIMIZED: Run queries in parallel
     const [posts, total] = await Promise.all([
-      Post.find(filter)
-        .sort({ createdAt: -1 })
-        .limit(parseInt(limit))
-        .skip((parseInt(page) - 1) * parseInt(limit))
-        .populate('user', 'name xp level streak badges')
-        .populate('comments.user', 'name')
-        .populate('reactions.user', 'name')
-        .lean(),
+      Post.aggregate(getPostPagePipeline(filter, (pageNumber - 1) * pageSize, pageSize)),
       Post.countDocuments(filter)
     ]);
+    await Post.populate(posts, postPopulation);
 
     res.status(200).json({
       success: true,
       data: {
         posts,
         pagination: {
-          currentPage: parseInt(page),
-          totalPages: Math.ceil(total / parseInt(limit)),
+          currentPage: pageNumber,
+          totalPages: Math.ceil(total / pageSize),
           total
         }
       }
@@ -102,14 +134,24 @@ exports.getFeed = async (req, res) => {
 // ════════════════════════════════════════════════════════════
 exports.getMyPosts = async (req, res) => {
   try {
-    const posts = await Post.find({ user: req.user._id })
-      .sort({ createdAt: -1 })
-      .populate('comments.user', 'name')
-      .populate('reactions.user', 'name');
+    const { limit = 20, page = 1 } = req.query;
+    const pageNumber = Math.max(1, parseInt(page, 10) || 1);
+    const pageSize = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
+
+    const posts = await Post.aggregate(
+      getPostPagePipeline({ user: req.user._id }, (pageNumber - 1) * pageSize, pageSize + 1)
+    );
+    const hasMore = posts.length > pageSize;
+    if (hasMore) posts.pop();
+    await Post.populate(posts, embeddedPostPopulation);
 
     res.status(200).json({
       success: true,
-      data: posts
+      data: posts,
+      pagination: {
+        currentPage: pageNumber,
+        hasMore
+      }
     });
   } catch (error) {
     console.error('Get My Posts Error:', error);

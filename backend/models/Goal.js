@@ -148,6 +148,7 @@ const goalSchema = new mongoose.Schema({
 goalSchema.index({ user: 1, status: 1 });
 goalSchema.index({ user: 1, category: 1 });
 goalSchema.index({ targetDate: 1 });
+goalSchema.index({ updatedAt: 1 });
 
 // ════════════════════════════════════════════════════════════
 // VIRTUAL FIELDS
